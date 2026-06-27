@@ -1,5 +1,4 @@
 import React, { useState, useEffect, useMemo, useCallback } from "react";
-import { dbGet, dbSet } from "./firebase";
 import { BarChart, Bar, XAxis, YAxis, Tooltip, ResponsiveContainer, Cell } from "recharts";
 
 // ── ÍCONOS SVG ────────────────────────────────────────────────────────────────
@@ -10,7 +9,8 @@ const IconPerros     = ({size=20,color="currentColor"}) => <svg width={size} hei
 const IconJean       = ({size=20,color="currentColor"}) => <svg width={size} height={size} viewBox="0 0 24 24" fill="none"><circle cx="12" cy="7" r="3.5" fill={color} opacity="0.25" stroke={color} strokeWidth="1.5"/><path d="M5 21C5 16 8 14 12 14C16 14 19 16 19 21" stroke={color} strokeWidth="1.5" strokeLinecap="round" fill={color} opacity="0.12"/></svg>;
 const IconVictorius  = ({size=20,color="currentColor"}) => <svg width={size} height={size} viewBox="0 0 24 24" fill="none"><rect x="6" y="4" width="12" height="15" rx="2" fill={color} opacity="0.12" stroke={color} strokeWidth="1.5"/><path d="M9 8L15 8M9 11L15 11M9 14L12 14" stroke={color} strokeWidth="1.5" strokeLinecap="round"/><path d="M10 2C10 1 14 1 14 2L14 4C14 4.5 13 5 12 5C11 5 10 4.5 10 4Z" fill={color} opacity="0.6"/><path d="M8 19L8 22L12 21L16 22L16 19" fill={color} opacity="0.25" stroke={color} strokeWidth="1"/></svg>;
 
-const ICONOS = { dashboard:IconResumen, catarata:IconCatarata, cafe:IconCafe, perros:IconPerros, jean:IconJean, victorius:IconVictorius };
+const IconPrestamos = ({size=20,color="currentColor"}) => <svg width={size} height={size} viewBox="0 0 24 24" fill="none"><path d="M12 3L4 7v5c0 5.25 3.5 10.15 8 11.35C16.5 22.15 20 17.25 20 12V7L12 3Z" fill={color} opacity="0.15" stroke={color} strokeWidth="1.5"/><path d="M9 12l2 2 4-4" stroke={color} strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"/></svg>;
+const ICONOS = { dashboard:IconResumen, catarata:IconCatarata, cafe:IconCafe, perros:IconPerros, jean:IconJean, victorius:IconVictorius, prestamos:IconPrestamos };
 
 // ── PALETA ────────────────────────────────────────────────────────────────────
 const C = {
@@ -30,6 +30,7 @@ const MODULOS = [
   { id:"perros",     icon:"🐕", label:"Perros",    color:C.perro    },
   { id:"jean",       icon:"👤", label:"Jean",      color:C.success  },
   { id:"victorius",  icon:"🏆", label:"Vict.",     color:VICT_COLOR },
+  { id:"prestamos",  icon:"🤝", label:"Préstamos", color:C.azulGlow },
 ];
 
 // ── CATEGORÍAS ────────────────────────────────────────────────────────────────
@@ -50,8 +51,23 @@ const VICT_GASTOS  = ["Etiquetas","Bolsas / empaque","Transporte / envío","Pago
 const VICT_CANALES = ["Venta directa","WhatsApp / pedidos","Feria o mercado","Envío a domicilio"];
 
 // ── STORAGE ───────────────────────────────────────────────────────────────────
-const SK = { reg:"fv4_reg", cam:"fv4_cam", cos:"fv4_cos", cfg:"fv4_cfg" };
-// dbGet y dbSet importados desde firebase.js
+const SK = { reg:"fv4_reg", cam:"fv4_cam", cos:"fv4_cos", cfg:"fv4_cfg", sal:"fv4_sal", pre:"fv4_pre" };
+const TARIFA_HORA = 2000; // ₡ por hora trabajada — configurable
+
+// ── SALARIO HELPERS ──────────────────────────────────────────────────────────
+// salarios = { catarata: { acumulado, pagado }, cafe: {...}, perros: {...}, victorius: {...} }
+function salarioDeuda(modulo, salarios) {
+  const s = salarios?.[modulo] || { acumulado:0, pagado:0 };
+  return Math.max(0, (s.acumulado||0) - (s.pagado||0));
+}
+function salarioAcumulado(modulo, salarios) {
+  return salarios?.[modulo]?.acumulado || 0;
+}
+function salarioPagado(modulo, salarios) {
+  return salarios?.[modulo]?.pagado || 0;
+}
+async function dbGet(k){ try{ const r=await window.storage.get(k); return r?JSON.parse(r.value):null; }catch{ return null; } }
+async function dbSet(k,v){ try{ await window.storage.set(k,JSON.stringify(v)); }catch{} }
 
 // ── UTILS ─────────────────────────────────────────────────────────────────────
 const uid  = () => Date.now().toString(36)+Math.random().toString(36).slice(2,5);
@@ -303,8 +319,128 @@ function ResumenHoras({ horasData }){
   </Card>;
 }
 
+
+// ── WIDGET DE SALARIO (reutilizable en todos los módulos) ────────────────────
+function SalarioWidget({ modulo, label, color, salarios, onPagarSalario, todosRegistros }) {
+  const mes  = new Date().toISOString().slice(0,7);
+  const anio = new Date().getFullYear().toString();
+
+  // Horas remuneradas este mes (guiado, trabajo directo con ingreso/gasto)
+  const horasMes = todosRegistros
+    .filter(r=>r.modulo===modulo&&r.fecha.startsWith(mes)&&r.horas>0&&!r.soloHoras&&!r.tipoVida)
+    .reduce((s,r)=>s+r.horas,0);
+
+  // Horas donadas (preparación, WhatsApp, admin) — no se pagan
+  const horasDonadas = todosRegistros
+    .filter(r=>r.modulo===modulo&&r.fecha.startsWith(mes)&&r.soloHoras)
+    .reduce((s,r)=>s+r.horas,0);
+
+  const devengadoMes = horasMes * TARIFA_HORA;
+  const acum   = salarioAcumulado(modulo, salarios);
+  const pagado = salarioPagado(modulo, salarios);
+  const deuda  = Math.max(0, acum - pagado);
+
+  // Ingresos y gastos operativos del mes (sin contar salario)
+  const ingMes = todosRegistros
+    .filter(r=>r.modulo===modulo&&r.fecha.startsWith(mes)&&r.tipo==="ingreso"&&!r.soloHoras&&!r.tipoVida)
+    .reduce((s,r)=>s+r.monto,0);
+  const gasMes = todosRegistros
+    .filter(r=>r.modulo===modulo&&r.fecha.startsWith(mes)&&r.tipo==="gasto"&&!r.soloHoras&&!r.tipoVida)
+    .reduce((s,r)=>s+r.monto,0);
+
+  // Salario YA PAGADO este mes (registros en Jean con categoria "Salario X")
+  const salPagadoMes = todosRegistros
+    .filter(r=>r.modulo==="jean"&&r.fecha.startsWith(mes)&&r.categoria===`Salario ${label}`&&r.tipo==="ingreso")
+    .reduce((s,r)=>s+r.monto,0);
+
+  // Lo que queda para el negocio = Ingresos - Gastos operativos - Salario pagado
+  const quedaNegocio = ingMes - gasMes - salPagadoMes;
+
+  // Acumulado anual del negocio
+  const ingAnio = todosRegistros
+    .filter(r=>r.modulo===modulo&&r.fecha.startsWith(anio)&&r.tipo==="ingreso"&&!r.soloHoras&&!r.tipoVida)
+    .reduce((s,r)=>s+r.monto,0);
+  const gasAnio = todosRegistros
+    .filter(r=>r.modulo===modulo&&r.fecha.startsWith(anio)&&r.tipo==="gasto"&&!r.soloHoras&&!r.tipoVida)
+    .reduce((s,r)=>s+r.monto,0);
+  const salPagadoAnio = todosRegistros
+    .filter(r=>r.modulo==="jean"&&r.fecha.startsWith(anio)&&r.categoria===`Salario ${label}`&&r.tipo==="ingreso")
+    .reduce((s,r)=>s+r.monto,0);
+  const quedaAnio = ingAnio - gasAnio - salPagadoAnio;
+
+  return <Card style={{marginBottom:12}}>
+    <div style={{color:C.muted,fontSize:10,marginBottom:14,textTransform:"uppercase",letterSpacing:1,fontWeight:700}}>💰 Mi salario — {label}</div>
+
+    {/* Horas este mes */}
+    <div style={{background:C.card2,borderRadius:10,padding:"12px 14px",marginBottom:10,border:`1px solid ${C.border}`}}>
+      <div style={{color:C.muted,fontSize:10,textTransform:"uppercase",marginBottom:8}}>Este mes</div>
+      <div style={{display:"flex",justifyContent:"space-between",marginBottom:4}}>
+        <span style={{color:C.text,fontSize:13}}>{fmtH(horasMes)} trabajadas × ₡{TARIFA_HORA.toLocaleString("es-CR")}/h</span>
+        <span style={{color:color,fontWeight:800,fontFamily:"monospace"}}>{fmt(devengadoMes)}</span>
+      </div>
+      {horasDonadas>0&&<div style={{display:"flex",justifyContent:"space-between",marginTop:4}}>
+        <span style={{color:C.muted,fontSize:12}}>+ {fmtH(horasDonadas)} donadas (prep/admin)</span>
+        <span style={{color:C.muted,fontSize:12}}>sin cobro</span>
+      </div>}
+    </div>
+
+    {/* Salario acumulado */}
+    <div style={{display:"grid",gridTemplateColumns:"1fr 1fr 1fr",gap:6,marginBottom:10}}>
+      {[["Devengado total",fmt(acum),color],["Ya cobrado",fmt(pagado),C.success],["Pendiente",fmt(deuda),deuda>0?C.warning:C.muted]].map(([l,v,c])=>(
+        <div key={l} style={{background:C.card2,borderRadius:8,padding:"8px 6px",border:`1px solid ${C.border}`,textAlign:"center"}}>
+          <div style={{color:C.muted,fontSize:9,textTransform:"uppercase",marginBottom:3,lineHeight:1.2}}>{l}</div>
+          <div style={{color:c,fontWeight:800,fontFamily:"monospace",fontSize:12}}>{v}</div>
+        </div>
+      ))}
+    </div>
+
+    {/* Balance del negocio — lógica correcta */}
+    <div style={{background:`${color}10`,borderRadius:10,padding:"12px 14px",marginBottom:10,border:`1px solid ${color}33`}}>
+      <div style={{color:C.muted,fontSize:10,textTransform:"uppercase",letterSpacing:1,marginBottom:10,fontWeight:700}}>Balance del negocio</div>
+      {[
+        ["Ingresos este mes", ingMes, C.success, "+"],
+        ["Gastos operativos", gasMes, C.rojoL, "-"],
+        ["Mi salario pagado", salPagadoMes, C.warning, "-"],
+      ].map(([l,v,c,s])=>(
+        <div key={l} style={{display:"flex",justifyContent:"space-between",padding:"4px 0",borderBottom:`1px solid ${C.border}`}}>
+          <span style={{color:C.muted,fontSize:12}}>{l}</span>
+          <span style={{color:c,fontFamily:"monospace",fontSize:12,fontWeight:600}}>{s}{fmt(v)}</span>
+        </div>
+      ))}
+      <div style={{display:"flex",justifyContent:"space-between",padding:"8px 0 0"}}>
+        <span style={{color:C.text,fontSize:13,fontWeight:700}}>Queda para el negocio</span>
+        <span style={{color:quedaNegocio>=0?C.success:C.rojoL,fontWeight:900,fontFamily:"monospace",fontSize:15}}>{fmt(quedaNegocio)}</span>
+      </div>
+      {quedaAnio!==quedaNegocio&&<div style={{display:"flex",justifyContent:"space-between",padding:"4px 0 0"}}>
+        <span style={{color:C.muted,fontSize:11}}>Acumulado año</span>
+        <span style={{color:quedaAnio>=0?C.success:C.rojoL,fontFamily:"monospace",fontSize:11,fontWeight:700}}>{fmt(quedaAnio)}</span>
+      </div>}
+    </div>
+
+    {/* ₡ real por hora este módulo */}
+    {(()=>{
+      const anio = new Date().getFullYear().toString();
+      const hTotAnio = todosRegistros.filter(r=>r.modulo===modulo&&r.horas>0&&!r.tipoVida&&r.fecha.startsWith(anio)).reduce((s,r)=>s+r.horas,0);
+      const ingA = todosRegistros.filter(r=>r.modulo===modulo&&r.tipo==="ingreso"&&!r.soloHoras&&!r.tipoVida&&r.fecha.startsWith(anio)).reduce((s,r)=>s+r.monto,0);
+      const gasA = todosRegistros.filter(r=>r.modulo===modulo&&r.tipo==="gasto"&&!r.soloHoras&&!r.tipoVida&&r.fecha.startsWith(anio)).reduce((s,r)=>s+r.monto,0);
+      const util = ingA - gasA;
+      const hReal = hTotAnio>0&&util>0 ? Math.round(util/hTotAnio) : null;
+      if(!hTotAnio) return null;
+      return <div style={{background:C.card2,borderRadius:8,padding:"10px 12px",marginBottom:10,border:`1px solid ${C.border}`,display:"flex",justifyContent:"space-between",alignItems:"center"}}>
+        <span style={{color:C.muted,fontSize:12}}>Mi ₡ real/hora ({new Date().getFullYear()})</span>
+        <span style={{color:hReal&&hReal>=TARIFA_HORA?C.success:C.warning,fontWeight:800,fontFamily:"monospace",fontSize:14}}>{hReal!==null?fmt(hReal):"—"}</span>
+      </div>;
+    })()}
+    {/* Pagar salario */}
+    {deuda>0&&<button onClick={()=>onPagarSalario(modulo,deuda,label)} style={{width:"100%",padding:"12px",background:color,color:"#fff",border:"none",borderRadius:10,fontWeight:700,fontSize:14,cursor:"pointer",letterSpacing:0.3}}>
+      Pagarme salario pendiente — {fmt(deuda)}
+    </button>}
+    {deuda===0&&acum>0&&<div style={{textAlign:"center",color:C.success,fontSize:12,fontWeight:700,padding:"8px 0"}}>✓ Salario al día</div>}
+  </Card>;
+}
+
 // ── MÓDULO GENÉRICO (Catarata, Café, Perros) ──────────────────────────────────
-function ModuloNegocio({ modulo, color, label, registros, camadas=[], cosechas=[], onGuardar, onEliminar, onNuevaCamada, onCerrarCamada, onNuevaCosecha, onCerrarCosecha, config={}, onConfig, extraResumen }){
+function ModuloNegocio({ modulo, color, label, registros, camadas=[], cosechas=[], onGuardar, onEliminar, onNuevaCamada, onCerrarCamada, onNuevaCosecha, onCerrarCosecha, config={}, onConfig, extraResumen, salarios={}, onPagarSalario, todosRegistros=[] }){
   const [vista,    setVista]   = useState("resumen");
   const [showForm, setShowForm]= useState(false);
   const [showH,    setShowH]   = useState(false);
@@ -378,6 +514,7 @@ function ModuloNegocio({ modulo, color, label, registros, camadas=[], cosechas=[
         <Pill label="₡/hora este mes" valor={mMes.porHora!==null?fmt(mMes.porHora):"—"} color={color} sub={fmtH(mMes.totalH)}/>
       </div>
       {extraResumen&&extraResumen({registros,config,onConfig,mTotal,mMes})}
+      <SalarioWidget modulo={modulo} label={label} color={color} salarios={salarios} todosRegistros={todosRegistros} onPagarSalario={onPagarSalario}/>
       {porMes.length>0&&<Card>
         <div style={{color:C.muted,fontSize:10,marginBottom:12,textTransform:"uppercase",letterSpacing:1,fontWeight:700}}>Ingresos vs Gastos {anio}</div>
         <ResponsiveContainer width="100%" height={140}>
@@ -442,8 +579,123 @@ function ModuloNegocio({ modulo, color, label, registros, camadas=[], cosechas=[
   </div>;
 }
 
+
+// ── MÓDULO PRÉSTAMOS ENTRE NEGOCIOS ─────────────────────────────────────────
+function PrestamosWidget({ prestamos=[], onAgregar, onPagar, onEliminar }) {
+  const [show,    setShow]    = React.useState(false);
+  const [confirm, setConfirm] = React.useState(null);
+  const [form,    setForm]    = React.useState({
+    de:"catarata", para:"cafe", monto:"", fecha:hoy(), nota:""
+  });
+
+  const mods = MODULOS.filter(m=>m.id!=="dashboard"&&m.id!=="jean");
+  const INTERES = 0.10;
+
+  const guardarPrestamo = () => {
+    if(!form.monto||Number(form.monto)<=0||form.de===form.para) return;
+    const monto = Number(form.monto);
+    onAgregar({
+      id: uid(), de: form.de, para: form.para,
+      monto, interes: Math.round(monto * INTERES),
+      total: Math.round(monto * (1 + INTERES)),
+      fecha: form.fecha, nota: form.nota,
+      pagado: false, fechaPago: null,
+    });
+    setShow(false);
+    setForm({de:"catarata",para:"cafe",monto:"",fecha:hoy(),nota:""});
+  };
+
+  const pendientes = prestamos.filter(p=>!p.pagado);
+  const pagados    = prestamos.filter(p=>p.pagado);
+
+  const modColor = (id) => MODULOS.find(m=>m.id===id)?.color || C.text;
+  const modLabel = (id) => MODULOS.find(m=>m.id===id)?.label || id;
+  const ModIcon  = (id) => { const Ic = ICONOS[id]; return Ic ? <Ic size={13} color={modColor(id)}/> : null; };
+
+  return <div>
+    <div style={{display:"flex",justifyContent:"space-between",alignItems:"center",marginBottom:14}}>
+      <h3 style={{margin:0,color:C.azulGlow,fontSize:16,fontWeight:800}}>🤝 Préstamos entre negocios</h3>
+      <button onClick={()=>setShow(true)} style={{background:C.azul,color:"#fff",border:"none",borderRadius:9,padding:"8px 16px",fontWeight:700,fontSize:13,cursor:"pointer"}}>+ Préstamo</button>
+    </div>
+
+    {pendientes.length===0&&pagados.length===0&&
+      <div style={{textAlign:"center",color:C.muted,padding:"30px 0",fontSize:13}}>Sin préstamos registrados</div>}
+
+    {pendientes.length>0&&<div style={{marginBottom:16}}>
+      <div style={{color:C.muted,fontSize:10,textTransform:"uppercase",letterSpacing:1,fontWeight:700,marginBottom:8}}>Pendientes</div>
+      {pendientes.map(p=><Card key={p.id} style={{marginBottom:8,border:`1.5px solid ${C.warning}44`}}>
+        <div style={{display:"flex",justifyContent:"space-between",alignItems:"flex-start",marginBottom:8}}>
+          <div style={{display:"flex",alignItems:"center",gap:6,flexWrap:"wrap"}}>
+            <span style={{display:"flex",alignItems:"center",gap:4,color:modColor(p.de),fontWeight:700,fontSize:13}}>{ModIcon(p.de)}{modLabel(p.de)}</span>
+            <span style={{color:C.muted,fontSize:12}}>→</span>
+            <span style={{display:"flex",alignItems:"center",gap:4,color:modColor(p.para),fontWeight:700,fontSize:13}}>{ModIcon(p.para)}{modLabel(p.para)}</span>
+          </div>
+          <button onClick={()=>setConfirm({type:"del",id:p.id})} style={{background:"none",border:"none",color:C.rojoL,cursor:"pointer",fontSize:14}}>🗑</button>
+        </div>
+        <div style={{display:"grid",gridTemplateColumns:"1fr 1fr 1fr",gap:6,marginBottom:10}}>
+          {[["Prestado",fmt(p.monto),C.text],["Interés 10%",fmt(p.interes),C.warning],["Total a devolver",fmt(p.total),C.rojoL]].map(([l,v,c])=>(
+            <div key={l} style={{background:C.card2,borderRadius:7,padding:"7px 6px",textAlign:"center"}}>
+              <div style={{color:C.muted,fontSize:9,textTransform:"uppercase",marginBottom:2,lineHeight:1.2}}>{l}</div>
+              <div style={{color:c,fontWeight:800,fontFamily:"monospace",fontSize:12}}>{v}</div>
+            </div>
+          ))}
+        </div>
+        <div style={{fontSize:11,color:C.muted,marginBottom:8}}>{p.fecha}{p.nota&&` · ${p.nota}`}</div>
+        <button onClick={()=>setConfirm({type:"pay",id:p.id})} style={{width:"100%",padding:"9px",background:`${C.success}22`,color:C.success,border:`1.5px solid ${C.success}`,borderRadius:8,fontWeight:700,fontSize:13,cursor:"pointer"}}>
+          ✓ Marcar como pagado — {fmt(p.total)}
+        </button>
+      </Card>)}
+    </div>}
+
+    {pagados.length>0&&<div>
+      <div style={{color:C.muted,fontSize:10,textTransform:"uppercase",letterSpacing:1,fontWeight:700,marginBottom:8}}>Pagados</div>
+      {pagados.map(p=><div key={p.id} style={{display:"flex",justifyContent:"space-between",alignItems:"center",padding:"8px 0",borderBottom:`1px solid ${C.border}`,opacity:0.6}}>
+        <span style={{color:C.text,fontSize:12}}>{modLabel(p.de)} → {modLabel(p.para)}</span>
+        <span style={{color:C.success,fontFamily:"monospace",fontSize:12,fontWeight:700}}>✓ {fmt(p.total)}</span>
+      </div>)}
+    </div>}
+
+    {show&&<Modal title="Nuevo préstamo" onClose={()=>setShow(false)} accent={C.azulL}>
+      <div style={{display:"flex",flexDirection:"column",gap:12}}>
+        <div style={{display:"grid",gridTemplateColumns:"1fr 1fr",gap:10}}>
+          <div><label style={lbl}>De (presta)</label>
+            <select value={form.de} onChange={e=>setForm(f=>({...f,de:e.target.value}))} style={inp}>
+              {mods.map(m=><option key={m.id} value={m.id}>{m.label}</option>)}
+            </select>
+          </div>
+          <div><label style={lbl}>Para (recibe)</label>
+            <select value={form.para} onChange={e=>setForm(f=>({...f,para:e.target.value}))} style={inp}>
+              {mods.filter(m=>m.id!==form.de).map(m=><option key={m.id} value={m.id}>{m.label}</option>)}
+            </select>
+          </div>
+        </div>
+        <div><label style={lbl}>Monto (₡)</label>
+          <input type="number" value={form.monto} onChange={e=>setForm(f=>({...f,monto:e.target.value}))} style={inp} min="0" placeholder="0"/>
+        </div>
+        {form.monto&&Number(form.monto)>0&&<div style={{background:`${C.azul}20`,borderRadius:9,padding:"10px 14px",border:`1px solid ${C.azul}44`}}>
+          <div style={{display:"flex",justifyContent:"space-between",marginBottom:3}}><span style={{color:C.muted,fontSize:12}}>Interés 10%</span><span style={{color:C.warning,fontFamily:"monospace",fontSize:12}}>{fmt(Number(form.monto)*0.1)}</span></div>
+          <div style={{display:"flex",justifyContent:"space-between"}}><span style={{color:C.text,fontSize:13,fontWeight:700}}>Total a devolver</span><span style={{color:C.rojoL,fontFamily:"monospace",fontSize:14,fontWeight:800}}>{fmt(Number(form.monto)*1.1)}</span></div>
+        </div>}
+        <div><label style={lbl}>Fecha</label>
+          <input type="date" value={form.fecha} onChange={e=>setForm(f=>({...f,fecha:e.target.value}))} style={inp}/>
+        </div>
+        <div><label style={lbl}>Nota (opcional)</label>
+          <input type="text" value={form.nota} onChange={e=>setForm(f=>({...f,nota:e.target.value}))} style={inp} placeholder="ej: para comprar fertilizante..."/>
+        </div>
+        <div style={{display:"flex",gap:10}}>
+          <Btn onClick={()=>setShow(false)} outline color={C.muted} style={{flex:1}}>Cancelar</Btn>
+          <Btn onClick={guardarPrestamo} color={C.azulL} style={{flex:2}} disabled={!form.monto||Number(form.monto)<=0||form.de===form.para}>Registrar préstamo</Btn>
+        </div>
+      </div>
+    </Modal>}
+
+    {confirm?.type==="del"&&<Confirm msg="¿Eliminar este préstamo?" onSi={()=>{ onEliminar(confirm.id); setConfirm(null); }} onNo={()=>setConfirm(null)}/>}
+    {confirm?.type==="pay"&&<Confirm msg="¿Marcar como pagado?" onSi={()=>{ onPagar(confirm.id); setConfirm(null); }} onNo={()=>setConfirm(null)}/>}
+  </div>;
+}
+
 // ── MÓDULO VICTORIUS ──────────────────────────────────────────────────────────
-function ModuloVictorius({ registros, onGuardar, onEliminar }){
+function ModuloVictorius({ registros, onGuardar, onEliminar, salarios={}, onPagarSalario, todosRegistros=[] }){
   const [vista,    setVista]    = useState("resumen");
   const [showV,    setShowV]    = useState(false);
   const [showG,    setShowG]    = useState(false);
@@ -517,6 +769,7 @@ function ModuloVictorius({ registros, onGuardar, onEliminar }){
         <Pill label={`Ventas ${anio}`} valor={fmt(tVA)} color={C.success}/>
         <Pill label={`Utilidad ${anio}`} valor={fmt(tVA-tGA)} color={(tVA-tGA)>=0?C.success:C.rojoL}/>
       </div>
+      <SalarioWidget modulo="victorius" label="Victorius" color={VICT_COLOR} salarios={salarios} todosRegistros={todosRegistros} onPagarSalario={onPagarSalario}/>
       {porMes.length>0&&<Card>
         <div style={{color:C.muted,fontSize:10,marginBottom:12,textTransform:"uppercase",letterSpacing:1,fontWeight:700}}>Ventas vs Gastos {anio}</div>
         <ResponsiveContainer width="100%" height={130}>
@@ -668,6 +921,8 @@ function ModuloJean({ registros, todosRegistros=[], onGuardar, onEliminar, confi
         <div style={{color:C.muted,fontSize:10,marginBottom:14,textTransform:"uppercase",letterSpacing:1,fontWeight:700}}>Este mes — {mes}</div>
         {utilNegocios.map(({mod,util,color})=>{ const m=MODULOS.find(x=>x.id===mod); if(!m||util===0) return null; return <div key={mod} style={{display:"flex",justifyContent:"space-between",padding:"5px 0",borderBottom:`1px solid ${C.border}`}}><span style={{color:m.color,fontSize:12,display:"flex",alignItems:"center",gap:5}}>{React.createElement(ICONOS[mod],{size:13,color:m.color})} {m.label}</span><span style={{color:util>=0?C.success:C.rojoL,fontWeight:700,fontFamily:"monospace",fontSize:12}}>{util>=0?"+":""}{fmt(util)}</span></div>; })}
         {tEntMan>0&&<div style={{display:"flex",justifyContent:"space-between",padding:"5px 0",borderBottom:`1px solid ${C.border}`}}><span style={{color:C.muted,fontSize:12}}>Entradas manuales</span><span style={{color:C.success,fontWeight:700,fontFamily:"monospace",fontSize:12}}>+{fmt(tEntMan)}</span></div>}
+        {/* Salarios de negocios este mes */}
+        {rMes.filter(r=>r.categoria?.startsWith("Salario")&&r.tipo==="ingreso").map(r=><div key={r.id} style={{display:"flex",justifyContent:"space-between",padding:"5px 0",borderBottom:`1px solid ${C.border}`}}><span style={{color:C.cafeL,fontSize:12}}>{r.categoria}</span><span style={{color:C.success,fontWeight:700,fontFamily:"monospace",fontSize:12}}>+{fmt(r.monto)}</span></div>)}
         <div style={{display:"flex",justifyContent:"space-between",padding:"8px 0",borderBottom:`1px solid ${C.border}`}}><span style={{color:C.text,fontWeight:700,fontSize:13}}>Total entradas</span><span style={{color:C.success,fontWeight:800,fontFamily:"monospace",fontSize:15}}>+{fmt(tEnt)}</span></div>
         <div style={{display:"flex",justifyContent:"space-between",padding:"6px 0",borderBottom:`1px solid ${C.border}`}}><span style={{color:C.muted,fontSize:13}}>Gastos fijos</span><span style={{color:C.rojoL,fontWeight:700,fontFamily:"monospace"}}>-{fmt(tFij)}</span></div>
         <div style={{display:"flex",justifyContent:"space-between",padding:"6px 0",borderBottom:`1px solid ${C.border}`}}><span style={{color:C.muted,fontSize:13}}>Gastos variables</span><span style={{color:C.rojoL,fontWeight:700,fontFamily:"monospace"}}>-{fmt(tVar)}</span></div>
@@ -765,7 +1020,7 @@ function ModuloJean({ registros, todosRegistros=[], onGuardar, onEliminar, confi
 }
 
 // ── DASHBOARD ─────────────────────────────────────────────────────────────────
-function Dashboard({ registros, horasData }){
+function Dashboard({ registros, horasData, prestamos=[] }){
   const mes=new Date().toISOString().slice(0,7);
   const porMod=useMemo(()=>MODULOS.filter(m=>m.id!=="dashboard").map(mod=>{
     const regs=registros.filter(r=>r.modulo===mod.id&&r.fecha.startsWith(mes));
@@ -802,6 +1057,35 @@ function Dashboard({ registros, horasData }){
         </BarChart>
       </ResponsiveContainer>
     </Card>}
+    {/* ₡ real por hora — total anual todos los negocios */}
+    {(()=>{
+      const anio=new Date().getFullYear().toString();
+      const hTot=horasData.filter(h=>h.fecha.startsWith(anio)).reduce((s,h)=>s+h.horas,0);
+      const utilTot=negocios.reduce((s,m)=>{
+        const regs=registros.filter(r=>r.modulo===m.id&&r.fecha.startsWith(anio)&&!r.soloHoras&&!r.tipoVida);
+        return s+regs.filter(r=>r.tipo==="ingreso").reduce((a,r)=>a+r.monto,0)-regs.filter(r=>r.tipo==="gasto").reduce((a,r)=>a+r.monto,0);
+      },0);
+      const hReal=hTot>0&&utilTot>0?Math.round(utilTot/hTot):null;
+      if(!hTot) return null;
+      return <Card style={{marginTop:12}}>
+        <div style={{color:C.muted,fontSize:10,marginBottom:10,textTransform:"uppercase",letterSpacing:1,fontWeight:700}}>⏱ Mi ₡ real por hora — {anio}</div>
+        <div style={{display:"grid",gridTemplateColumns:"1fr 1fr",gap:8}}>
+          <Pill label="Horas totales" valor={fmtH(hTot)} color={C.warning}/>
+          <Pill label="₡ real / hora" valor={hReal!==null?fmt(hReal):"—"} color={hReal&&hReal>=2000?C.success:C.rojoL} sub={hReal&&hReal<2000?"Bajo tu tarifa ₡2,000":"Sobre tu tarifa ✓"}/>
+        </div>
+      </Card>;
+    })()}
+    {/* Préstamos pendientes */}
+    {prestamos.filter(p=>!p.pagado).length>0&&<Card style={{marginTop:12,border:`1.5px solid ${C.warning}44`}}>
+      <div style={{color:C.muted,fontSize:10,marginBottom:10,textTransform:"uppercase",letterSpacing:1,fontWeight:700}}>🤝 Préstamos pendientes</div>
+      {prestamos.filter(p=>!p.pagado).map(p=>{
+        const de=MODULOS.find(m=>m.id===p.de),pa=MODULOS.find(m=>m.id===p.para);
+        return <div key={p.id} style={{display:"flex",justifyContent:"space-between",alignItems:"center",padding:"6px 0",borderBottom:`1px solid ${C.border}`}}>
+          <span style={{fontSize:12}}><span style={{color:de?.color,fontWeight:700}}>{de?.label}</span><span style={{color:C.muted}}> → </span><span style={{color:pa?.color,fontWeight:700}}>{pa?.label}</span></span>
+          <span style={{color:C.warning,fontFamily:"monospace",fontSize:12,fontWeight:700}}>{fmt(p.total)}</span>
+        </div>;
+      })}
+    </Card>}
   </div>;
 }
 
@@ -830,30 +1114,88 @@ export default function App(){
   const [cargando, setCargando] = useState(true);
   const [toast,    setToast]    = useState(null);
   const [showExp,  setShowExp]  = useState(false);
+  const [salarios,  setSalarios]  = useState({});
+  const [prestamos, setPrestamos] = useState([]);
 
   useEffect(()=>{
-    Promise.all([dbGet(SK.reg),dbGet(SK.cam),dbGet(SK.cos),dbGet(SK.cfg)]).then(([r,c,co,g])=>{
+    Promise.all([
+      dbGet(SK.reg),dbGet(SK.cam),dbGet(SK.cos),dbGet(SK.cfg),dbGet(SK.sal),dbGet(SK.pre),
+      dbGet("fv3_reg"),dbGet("fv3_cam"),dbGet("fv3_cos"),
+      dbGet("fv2_reg"),dbGet("fv2_cam"),
+    ]).then(([r,c,co,g,s,p,r3,c3,co3,r2,c2])=>{
       const parse=(v,def)=>{ try{ return v?JSON.parse(v):def; }catch{ return def; } };
-      setRegistros(parse(r,[]));
-      setCamadas(parse(c,[]));
-      setCosechas(parse(co,[]));
+      setRegistros(parse(r,null)||parse(r3,null)||parse(r2,null)||[]);
+      setCamadas(parse(c,null)||parse(c3,null)||parse(c2,null)||[]);
+      setCosechas(parse(co,null)||parse(co3,null)||[]);
       setCfg(parse(g,{}));
+      setSalarios(parse(s,{}));
+      setPrestamos(parse(p,[]));
       setCargando(false);
     });
   },[]);
 
   const pReg=useCallback(async(r)=>{ setRegistros(r); await dbSet(SK.reg,JSON.stringify(r)); },[]);
-  const pCam=useCallback(async(c)=>{ setCamadas(c);  await dbSet(SK.cam,JSON.stringify(c)); },[]);
+  const pCam=useCallback(async(c)=>{ setCamadas(c); await dbSet(SK.cam,JSON.stringify(c)); },[]);
   const pCos=useCallback(async(c)=>{ setCosechas(c); await dbSet(SK.cos,JSON.stringify(c)); },[]);
-  const pCfg=useCallback(async(g)=>{ setCfg(g);      await dbSet(SK.cfg,JSON.stringify(g)); },[]);
+  const pCfg=useCallback(async(g)=>{ setCfg(g); await dbSet(SK.cfg,JSON.stringify(g)); },[]);
 
-  const guardar  =useCallback((r)=>{ pReg(registros.filter(x=>x.id!==r.id).concat(r)); setToast({msg:"Guardado ✓"}); },[registros,pReg]);
+  const guardar=useCallback((r)=>{
+    const esNuevo = !registros.some(x=>x.id===r.id);
+    const nuevos = registros.filter(x=>x.id!==r.id).concat(r);
+    pReg(nuevos);
+    // Actualizar salario acumulado si tiene horas y es nuevo registro
+    if(esNuevo && r.horas>0 && !r.soloHoras && !r.tipoVida && ["catarata","cafe","perros","victorius"].includes(r.modulo)){
+      setSalarios(prev=>{
+        const sal={...prev};
+        if(!sal[r.modulo]) sal[r.modulo]={acumulado:0,pagado:0};
+        sal[r.modulo]={...sal[r.modulo], acumulado:(sal[r.modulo].acumulado||0)+(r.horas*TARIFA_HORA)};
+        dbSet(SK.sal,JSON.stringify(sal));
+        return sal;
+      });
+    }
+    setToast({msg:"Guardado ✓"});
+  },[registros,pReg]);
   const eliminar =useCallback((id)=>{ pReg(registros.filter(r=>r.id!==id)); setToast({msg:"Eliminado",type:"warning"}); },[registros,pReg]);
   const nCamada  =useCallback((c)=>{ pCam([...camadas,c]); setToast({msg:"Camada creada ✓"}); },[camadas,pCam]);
   const cCamada  =useCallback((id)=>{ pCam(camadas.map(c=>c.id===id?{...c,cerrada:true}:c)); },[camadas,pCam]);
   const nCosecha =useCallback((c)=>{ pCos([...cosechas,c]); setToast({msg:"Cosecha creada ✓"}); },[cosechas,pCos]);
   const cCosecha =useCallback((id)=>{ pCos(cosechas.map(c=>c.id===id?{...c,cerrada:true}:c)); },[cosechas,pCos]);
   const hCfg     =useCallback((mod,val)=>{ const g={...cfg,[mod]:val}; pCfg(g); },[cfg,pCfg]);
+
+  const pagarSalario=useCallback((modulo, monto, label)=>{
+    const regJean = { id:uid(), modulo:"jean", tipo:"ingreso", esEntrada:true, fecha:hoy(), categoria:`Salario ${label}`, monto, horas:0, nota:`Pago acumulado — ${label}` };
+    pReg(registros.concat(regJean));
+    setSalarios(prev=>{
+      const sal={...prev};
+      if(!sal[modulo]) sal[modulo]={acumulado:0,pagado:0};
+      sal[modulo]={...sal[modulo], pagado:(sal[modulo].pagado||0)+monto};
+      dbSet(SK.sal,JSON.stringify(sal));
+      return sal;
+    });
+    setToast({msg:`Salario ${label}: ${fmt(monto)} → Jean ✓`});
+  },[registros,pReg]);
+
+
+
+  const agregarPrestamo = useCallback((p)=>{
+    const nuevos = [...prestamos, p];
+    setPrestamos(nuevos);
+    dbSet(SK.pre, JSON.stringify(nuevos));
+    setToast({msg:`Préstamo registrado: ${fmt(p.monto)} de ${p.de} → ${p.para}`});
+  },[prestamos]);
+
+  const pagarPrestamo = useCallback((id)=>{
+    const nuevos = prestamos.map(p=>p.id===id?{...p,pagado:true,fechaPago:hoy()}:p);
+    setPrestamos(nuevos);
+    dbSet(SK.pre, JSON.stringify(nuevos));
+    setToast({msg:"Préstamo marcado como pagado ✓"});
+  },[prestamos]);
+
+  const eliminarPrestamo = useCallback((id)=>{
+    const nuevos = prestamos.filter(p=>p.id!==id);
+    setPrestamos(nuevos);
+    dbSet(SK.pre, JSON.stringify(nuevos));
+  },[prestamos]);
 
   const exportar=useCallback(()=>{ const d={registros,camadas,cosechas,cfg,exportado:new Date().toISOString(),version:"fv4"}; const b=new Blob([JSON.stringify(d,null,2)],{type:"application/json"}); const a=document.createElement("a"); a.href=URL.createObjectURL(b); a.download=`finca-victorina-${hoy()}.json`; a.click(); setToast({msg:"Backup exportado ✓"}); },[registros,camadas,cosechas,cfg]);
   const importar=useCallback((e)=>{ const f=e.target.files[0]; if(!f) return; const r=new FileReader(); r.onload=(ev)=>{ try{ const d=JSON.parse(ev.target.result); if(d.registros) pReg(d.registros); if(d.camadas) pCam(d.camadas); if(d.cosechas) pCos(d.cosechas); if(d.cfg) pCfg(d.cfg); setShowExp(false); setToast({msg:`Importado: ${d.registros?.length||0} registros ✓`}); }catch{ setToast({msg:"Error al importar",type:"error"}); } }; r.readAsText(f); },[pReg,pCam,pCos,pCfg]);
@@ -884,8 +1226,8 @@ export default function App(){
 
     {/* Contenido */}
     <div style={{maxWidth:480,margin:"0 auto",padding:"20px 16px"}}>
-      {tab==="dashboard" &&<Dashboard registros={registros} horasData={horasData}/>}
-      {tab==="catarata"  &&<ModuloNegocio modulo="catarata" color={C.azulGlow} label="Catarata" registros={rMod("catarata")} onGuardar={guardar} onEliminar={eliminar} config={cfg.catarata} onConfig={v=>hCfg("catarata",v)}
+      {tab==="dashboard" &&<Dashboard registros={registros} horasData={horasData} prestamos={prestamos}/>}
+      {tab==="catarata"  &&<ModuloNegocio modulo="catarata" color={C.azulGlow} label="Catarata" registros={rMod("catarata")} onGuardar={guardar} onEliminar={eliminar} config={cfg.catarata} onConfig={v=>hCfg("catarata",v)} salarios={salarios} onPagarSalario={pagarSalario} todosRegistros={registros}
         extraResumen={({registros,config,onConfig})=>{
           const meta=Number(config?.metaTuristas||100), totalT=registros.filter(r=>r.turistas).reduce((s,r)=>s+r.turistas,0), alc=totalT>=meta;
           return <Card glow>
@@ -897,25 +1239,23 @@ export default function App(){
             {totalT>meta&&<div style={{color:C.success,fontSize:12,marginTop:8,fontWeight:700}}>+{totalT-meta} sobre la meta 🎯</div>}
           </Card>;
         }}/>}
-      {tab==="cafe"      &&<ModuloNegocio modulo="cafe" color={C.cafeL} label="Café" registros={rMod("cafe")} cosechas={cosechas} onGuardar={guardar} onEliminar={eliminar} onNuevaCosecha={nCosecha} onCerrarCosecha={cCosecha} config={cfg.cafe} onConfig={v=>hCfg("cafe",v)}
+      {tab==="cafe"      &&<ModuloNegocio modulo="cafe" color={C.cafeL} label="Café" registros={rMod("cafe")} cosechas={cosechas} onGuardar={guardar} onEliminar={eliminar} onNuevaCosecha={nCosecha} onCerrarCosecha={cCosecha} config={cfg.cafe} onConfig={v=>hCfg("cafe",v)} salarios={salarios} onPagarSalario={pagarSalario} todosRegistros={registros}
         extraResumen={({registros})=>{ const anio=new Date().getFullYear().toString(); const cosA=cosechas.find(c=>!c.cerrada); const regsC=cosA?registros.filter(r=>r.cosechaId===cosA.id):registros.filter(r=>r.fecha.startsWith(anio)); const kg=regsC.filter(r=>r.kg).reduce((s,r)=>s+r.kg,0); const precioK=kg>0?regsC.filter(r=>r.kg).reduce((s,r)=>s+r.monto,0)/kg:0; if(!kg) return null; return <Card><div style={{color:C.muted,fontSize:10,marginBottom:6,textTransform:"uppercase",letterSpacing:1,fontWeight:700}}>{cosA?`Cosecha: ${cosA.nombre}`:"Cosecha activa"}</div><div style={{display:"flex",justifyContent:"space-between"}}><span style={{color:C.text,fontSize:13}}>{kg}kg vendidos</span><span style={{color:C.cafeL,fontWeight:800,fontFamily:"monospace"}}>{fmt(precioK)}/kg prom.</span></div></Card>; }}/>}
-      {tab==="perros"    &&<ModuloNegocio modulo="perros" color={C.perro} label="Perros" registros={rMod("perros")} camadas={camadas} onGuardar={guardar} onEliminar={eliminar} onNuevaCamada={nCamada} onCerrarCamada={cCamada} config={cfg.perros} onConfig={v=>hCfg("perros",v)}/>}
+      {tab==="perros"    &&<ModuloNegocio modulo="perros" color={C.perro} label="Perros" registros={rMod("perros")} camadas={camadas} onGuardar={guardar} onEliminar={eliminar} onNuevaCamada={nCamada} onCerrarCamada={cCamada} config={cfg.perros} onConfig={v=>hCfg("perros",v)} salarios={salarios} onPagarSalario={pagarSalario} todosRegistros={registros}/>}
       {tab==="jean"      &&<ModuloJean registros={rMod("jean")} todosRegistros={registros} onGuardar={guardar} onEliminar={eliminar} config={cfg.jean} onConfig={v=>hCfg("jean",v)}/>}
-      {tab==="victorius" &&<ModuloVictorius registros={rMod("victorius")} onGuardar={guardar} onEliminar={eliminar}/>}
+      {tab==="prestamos" &&<div style={{paddingBottom:20}}><PrestamosWidget prestamos={prestamos} onAgregar={agregarPrestamo} onPagar={pagarPrestamo} onEliminar={eliminarPrestamo}/></div>}
+      {tab==="victorius" &&<ModuloVictorius registros={rMod("victorius")} onGuardar={guardar} onEliminar={eliminar} salarios={salarios} onPagarSalario={pagarSalario} todosRegistros={registros}/>}
     </div>
 
-    {/* Nav bottom - 2 filas */}
+    {/* Nav bottom - 3 filas para 7 módulos */}
     <div style={{position:"fixed",bottom:0,left:0,right:0,background:C.surface,borderTop:`1px solid ${C.border}`,zIndex:50}}>
-      <div style={{display:"flex",borderBottom:`1px solid ${C.border}`}}>
-        {MODULOS.slice(0,3).map(m=>{ const Ic=ICONOS[m.id]; return <button key={m.id} onClick={()=>setTab(m.id)} style={{flex:1,padding:"8px 2px 6px",border:"none",background:"none",cursor:"pointer",display:"flex",flexDirection:"column",alignItems:"center",gap:2}}>
-          <Ic size={19} color={tab===m.id?m.color:C.muted}/><span style={{fontSize:8,fontWeight:700,textTransform:"uppercase",color:tab===m.id?m.color:C.muted}}>{m.label}</span>{tab===m.id&&<div style={{width:14,height:2,borderRadius:2,background:m.color}}/>}
-        </button>; })}
-      </div>
-      <div style={{display:"flex"}}>
-        {MODULOS.slice(3).map(m=>{ const Ic=ICONOS[m.id]; return <button key={m.id} onClick={()=>setTab(m.id)} style={{flex:1,padding:"8px 2px 10px",border:"none",background:"none",cursor:"pointer",display:"flex",flexDirection:"column",alignItems:"center",gap:2}}>
-          <Ic size={19} color={tab===m.id?m.color:C.muted}/><span style={{fontSize:8,fontWeight:700,textTransform:"uppercase",color:tab===m.id?m.color:C.muted}}>{m.label}</span>{tab===m.id&&<div style={{width:14,height:2,borderRadius:2,background:m.color}}/>}
-        </button>; })}
-      </div>
+      {[MODULOS.slice(0,3),MODULOS.slice(3,6),MODULOS.slice(6)].map((fila,fi)=>(
+        <div key={fi} style={{display:"flex",borderBottom:fi<2?`1px solid ${C.border}`:"none"}}>
+          {fila.map(m=>{ const Ic=ICONOS[m.id]; return <button key={m.id} onClick={()=>setTab(m.id)} style={{flex:1,padding:fi===2?"6px 2px 10px":"6px 2px 5px",border:"none",background:"none",cursor:"pointer",display:"flex",flexDirection:"column",alignItems:"center",gap:1,minWidth:0}}>
+            <Ic size={17} color={tab===m.id?m.color:C.muted}/><span style={{fontSize:7,fontWeight:700,textTransform:"uppercase",color:tab===m.id?m.color:C.muted,marginTop:1}}>{m.label}</span>{tab===m.id&&<div style={{width:12,height:2,borderRadius:2,background:m.color,marginTop:1}}/>}
+          </button>; })}
+        </div>
+      ))}
     </div>
 
     <FAB onSelect={setTab}/>
